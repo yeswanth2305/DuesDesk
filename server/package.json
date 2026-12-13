@@ -1,0 +1,17 @@
+{
+  "name": "duesdesk-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/index.js",
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "4.22.3",
+    "express-rate-limit": "8.7.6",
+    "jsonwebtoken": "9.0.3",
+    "mongoose": "9.13.4"
+  }
+}
