@@ -12,7 +12,9 @@ Small businesses need to issue GST invoices and track what customers still owe. 
 - Tenant-scoped customer records with create, edit, and archive actions.
 - GST invoice creation, line-level tax previews, and invoice details.
 - Full and partial payment recording with idempotent retries and overpayment prevention.
-- A live dashboard showing invoiced, collected, and outstanding amounts.
+- A live dashboard showing original invoice totals, collections, and amounts outstanding, including late fees in the latter two.
+- Business-specific late-payment policies, invoice term snapshots, and audited amendments.
+- Scheduled and manual reminders, payment and late-fee notifications, and customer notification history. SMS dispatch requires configuration.
 
 ## MERN stack and architecture
 
@@ -25,9 +27,22 @@ Small businesses need to issue GST invoices and track what customers still owe. 
 
 The frontend sends the bearer token with API requests. The backend verifies the token and uses its subject to scope customer, invoice, and payment operations. Monetary values are stored as integer paise. Recording a payment conditionally debits the invoice and inserts a receipt in the same transaction. A business-scoped unique idempotency key protects retries.
 
-## Architecture review
+```mermaid
+flowchart LR
+    Browser["React frontend"] -->|"Axios /api via Vite in development"| API["Express API on Node.js"]
+    API -->|"Verifies JWT and scopes protected routes"| Routes["Customers, invoices, payments, settings"]
+    Routes -->|"Mongoose reads and MongoDB transactions"| DB[("MongoDB replica set<br/>Business data and notification outbox")]
+    Worker["Billing scheduler in the API process"] -->|"Assesses fees and claims notification jobs"| DB
+    Worker -->|"Post-commit SMS when configured"| Gateway["MSG91 or compatible gateway"]
+```
 
-**Code0 Activity 1 – Architecture Review: completed.** Code0 reviewed the architecture and recommended verified JWT ownership, tenant-scoped queries, MongoDB replica-set transactions, conditional invoice debits, idempotency keys, and integration coverage. Code0 also identified the missing APIs, frontend token handling, and GST and paise support. Its contribution was the review and recommendations.
+## AI development experience with Code0
+
+Code0 was used as a reviewer at five stages of development. Its findings helped turn review feedback into specific fixes and regression checks. Codex implemented the fixes and ran the verification described below.
+
+### Code0 Activity 1 — Architecture Review
+
+**Completed.** Code0 reviewed the architecture and recommended verified JWT ownership, tenant-scoped queries, MongoDB replica-set transactions, conditional invoice debits, idempotency keys, and integration coverage. It also identified gaps in the APIs, frontend token handling, and GST and paise support.
 
 **Codex verified the starting point and implemented the backend.** The original Express app exposed only `GET /api/health`, Mongoose connected to MongoDB on port 27017, and the running server reported no replica-set name. The Axios client configured a base URL only. The backend had no customer, invoice, payment, GST, or authentication implementation. Codex added the APIs, Windows replica-set startup script, integer paise calculations, and integration tests.
 
@@ -49,80 +64,101 @@ Codex implemented those three recommendations and built the React frontend. Regi
 
 Codex ran the updated backend suite (9 passed), the Edge suite (7 workflow checks passed, 8 including the suite), and the production build. The browser coverage verifies ₹100.00 plus 18% GST totals ₹118.00, a ₹50.00 partial payment leaves ₹68.00 outstanding on the dashboard, and the invoice form and details fit a 390-pixel viewport. A payment recorded through a second request forces a real 409 in the browser and verifies that the refreshed balance and history allow full settlement.
 
-## Run on Windows
+### Code0 Activity 4 — Regression Verification
 
-Use Node.js 24, npm, and the installed `mongod.exe` and `mongosh.exe` on PATH. Run the following from PowerShell. If `server/.env` already exists, it should point to `mongodb://127.0.0.1:27018/duesdesk?replicaSet=duesdesk-rs` and contain a generated `JWT_SECRET`. This workstation's local file is already configured.
+**Completed.** Code0 independently confirmed all three Activity 3 fixes. Whitespace-only invoice descriptions are rejected, unmatched API routes return a JSON 404, and a payment conflict refreshes the invoice balance and history. Code0 reported 9 passing backend tests and 7 passing Edge workflows.
+
+Codex reran the frontend production build, backend suite, and Edge workflows before the final review. The build succeeded, all 9 backend tests passed, and all 7 Edge workflows passed. Node reports 8 browser passes because it counts the enclosing suite. Codex checked the Git index and unignored project files for common credential patterns and confirmed the ignore rules cover local environment files, dependencies, and generated output.
+
+### Code0 Activity 5 — Final Submission Review
+
+**Completed.** Code0 confirmed that the application worked in the scenarios it tested and identified the empty Git index as a submission blocker. Codex added the assertive smoke test, captured screenshots from the application, reran final verification, and resolved the staging blocker. Later Code0 review findings led Codex to align the notification-history index with its sort order, start the scheduler after the API binds, and clarify the dashboard totals. The approved 53-file submission was committed locally as the initial release.
+
+## Installation and environment setup on Windows
+
+Use Node.js 24, npm, and MongoDB Community Server with `mongod.exe` and `mongosh.exe` on PATH. Microsoft Edge is required for the browser tests. Open PowerShell at the repository root.
+
+Start the local MongoDB replica set:
 
 ```powershell
-Set-Location 'D:\Frigga cloud\duesdesk'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-mongo-replica.ps1
+```
 
+Expect `MongoDB replica set duesdesk-rs is PRIMARY on 127.0.0.1:27018.` The script uses loopback-only storage in `.mongodb/` and initializes one voting member. Run it again after rebooting. A standalone MongoDB instance can run separately on port 27017. The replica set enables the multi-document transactions used for payments and notification jobs. [MongoDB replication documentation](https://www.mongodb.com/docs/manual/replication/) · [Mongoose transaction documentation](https://mongoosejs.com/docs/transactions.html)
+
+Create the local environment files from the templates and install the locked dependencies. These commands preserve existing environment files. The server secret is generated locally and written directly to its ignored file.
+
+```powershell
 if (-not (Test-Path .\server\.env)) {
     $secret = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
     if ($LASTEXITCODE -ne 0 -or $secret -notmatch '^[a-f0-9]{64}$') { throw 'JWT secret generation failed.' }
-    $settings = Get-Content .\server\.env.example -Raw
+    $settings = Get-Content .\server\.env.example -Raw -Encoding UTF8
     [IO.File]::WriteAllText((Join-Path (Get-Location) 'server/.env'), ($settings -replace '(?m)^JWT_SECRET=.*$', "JWT_SECRET=$secret"))
 }
+if (-not (Test-Path .\client\.env)) {
+    Copy-Item -LiteralPath .\client\.env.example -Destination .\client\.env
+}
+npm.cmd --prefix .\server ci
+npm.cmd --prefix .\client ci
+```
 
+The server template uses port `3000` and `mongodb://127.0.0.1:27018/duesdesk?replicaSet=duesdesk-rs`. The client template sets `VITE_API_URL=/api` and `API_PROXY_TARGET=http://localhost:3000`. SMS dispatch is disabled in the server template. Keep server credentials in `server/.env` and use [.env.example](server/.env.example) for the variable names.
+
+## Run the backend
+
+From the repository root in the first PowerShell terminal:
+
+```powershell
 Set-Location .\server
-npm.cmd ci
-npm.cmd test
 npm.cmd start
 ```
 
-Expected output includes these lines. The MongoDB code 121 in the tests is generated by the rollback test's temporary collection validator.
-
-```text
-MongoDB replica set duesdesk-rs is PRIMARY on 127.0.0.1:27018.
-ℹ tests 15
-ℹ pass 15
-ℹ fail 0
-Billing scheduler active; SMS dispatch disabled.
-DuesDesk API listening on port 3000; MongoDB connected.
-```
-
-The replica script can be rerun after a reboot. It launches the installed MongoDB binary with workspace-local storage in `.mongodb/`, binds to loopback, and initializes one voting member. The original Windows MongoDB service continues to use port 27017. MongoDB supports multi-document transactions on replica sets. [MongoDB replication documentation](https://www.mongodb.com/docs/manual/replication/) · [Mongoose transaction documentation](https://mongoosejs.com/docs/transactions.html)
+Expect `DuesDesk API listening on port 3000; MongoDB connected.` For server watch mode, use `npm.cmd run dev` in the server directory.
 
 ## Run the frontend
 
-With MongoDB and the API running, open another PowerShell window:
+From the repository root in a second PowerShell terminal:
 
 ```powershell
-Set-Location 'D:\Frigga cloud\duesdesk\client'
-npm.cmd ci
-npm.cmd run build
+Set-Location .\client
 npm.cmd run dev
 ```
 
-Vite prints `Local: http://localhost:5173/`. Open that URL. The dev server proxies `/api` to the backend on port 3000.
+Open the local Vite URL `http://localhost:5173/`. Vite proxies `/api` to the backend. With both terminals running, check the connection from PowerShell:
+
+```powershell
+Invoke-RestMethod 'http://localhost:5173/api/health'
+```
+
+Expect `status: ready` and `database: connected`.
+
+## Backend tests and production build
+
+With the replica set running, use PowerShell from the repository root:
+
+```powershell
+npm.cmd --prefix .\server test
+npm.cmd --prefix .\client run build
+```
+
+The backend suite reports 23 passing tests. MongoDB error code 121 in the test output is the deliberately triggered rollback case. Vite writes the production build to `client/dist/`.
 
 ## Run the browser workflow tests
 
 Run from the repo root with server and client dependencies installed and Microsoft Edge available. The runner uses dedicated local ports and cleans up its temporary test database.
 
 ```powershell
-Set-Location 'D:\Frigga cloud\duesdesk'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-mongo-replica.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-frontend.ps1
 ```
 
-The suite covers protection and registration, customer CRUD, GST preview and persisted invoice details, partial and full payments, idempotent recovery after a lost response, dashboard totals, a mobile viewport, and login and session handling. Node reports nine passing tests, counting the browser suite and its eight workflow checks.
+The suite covers login and session handling, customer CRUD and consent, invoice and GST workflows, partial and full payments, retry recovery, dashboard totals, mobile layout, late-payment settings, terms amendments, reminders, and notification history. Node reports nine passing tests, counting the browser suite and its eight workflow checks.
 
 ```text
 ℹ tests 9
 ℹ pass 9
 ℹ fail 0
 ```
-
-## Code0 Activity 4 — Regression Verification
-
-**Completed.** Code0 independently confirmed all three Activity 3 fixes. Whitespace-only invoice descriptions are rejected, unmatched API routes return a JSON 404, and a payment conflict refreshes the invoice balance and history. Code0 reported 9 passing backend tests and 7 passing Edge workflows.
-
-Codex reran the frontend production build, backend suite, and Edge workflows before the final review. The build succeeded, all 9 backend tests passed, and all 7 Edge workflows passed. Node reports 8 browser passes because it counts the enclosing suite. Codex checked the Git index and unignored project files for common credential patterns and confirmed the ignore rules cover local environment files, dependencies, and generated output.
-
-## Code0 Activity 5 — Final Submission Review
-
-**Completed.** Code0 confirmed that the application worked in the scenarios it tested and identified the empty Git index as a submission blocker. Codex added the assertive smoke test, captured screenshots from the application, reran final verification, and prepared the intended files for staging and approval.
 
 ## Demo workflow
 
@@ -147,7 +183,6 @@ Captured in Microsoft Edge from the baseline production preview using demo recor
 With the API running, open PowerShell in the repository root. The script creates a disposable demo business, customer, invoice, and payment in the configured database.
 
 ```powershell
-Set-Location 'D:\Frigga cloud\duesdesk'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-test.ps1
 $LASTEXITCODE
 ```
@@ -168,14 +203,14 @@ Smoke test passed.
 
 An unexpected response or failed assertion prints an error and exits with code 1. The script accepts `-Api` when the API runs on a different local URL.
 
-## Baseline submission verification
+## Final submission verification
 
 | Check | Result |
 | --- | --- |
-| Backend integration tests (`npm.cmd test` in `server`) | 9 passed, 0 failed |
-| Edge browser workflows (`scripts/test-frontend.ps1`) | 7 workflows passed. Node reports 8 passes and 0 failures, including the suite. |
+| Backend integration tests (`npm.cmd test` in `server`) | 23 passed, 0 failed. Includes mocked MSG91 acceptance, rejection, timeout, and replay protection. |
+| Edge browser workflows (`scripts/test-frontend.ps1`) | 8 workflows passed. Node reports 9 passes and 0 failures, including the suite. Outbound SMS was disabled. |
 | Frontend production build (`npm.cmd run build` in `client`) | Passed |
-| PowerShell smoke test | Passed all assertions against the replica-set-backed API. An intentionally incorrect balance returned exit code 1. |
+| PowerShell smoke test (baseline submission) | Passed all assertions against the replica-set-backed API. An intentionally incorrect balance returned exit code 1. |
 
 ## API
 
@@ -212,11 +247,13 @@ The integration tests use a temporary database on the local replica set and cove
 - The API runs the billing worker every 15 seconds while it is running. Reminder jobs persist in MongoDB. Automatic stages are 09:00 Asia/Kolkata three days before, one day before, on the due date, and one day after. The overdue stage is a single reminder. Manual requests reuse one job per invoice per Kolkata day. Expired upcoming stages are skipped so a restart cannot send a burst of outdated notices. Each reminder checks the current balance and consent.
 - A fee can first apply at the start of the day after the due date and all grace days have elapsed in Asia/Kolkata. Monthly fees follow the first eligible day of the month, using the last day of shorter months. After an outage, the worker resumes in the current eligible period. It does not back-charge missed periods.
 - Fees use the unpaid principal at assessment, round percentage amounts to paise, stop at the cap, and never accrue once the principal is paid. Payments reduce principal first and then outstanding fees. The invoice and fee audit show the original total, total received, unpaid principal, assessed fees, and total payable separately.
-- Payment confirmation and late-fee jobs commit with their corresponding database records. Dispatch occurs after commit. A leased worker retries transient or unconfirmed results with a stable idempotency key. Payment replays reuse their receipt and do not create another notification.
+- Payment confirmation and late-fee jobs commit with their corresponding database records. Dispatch occurs after commit. The generic gateway retries eligible transient failures with an idempotency key. MSG91 records ambiguous outcomes as `unconfirmed` for reconciliation. Payment replays reuse their receipt and do not create another notification.
 
-### SMS gateway configuration
+### SMS provider configuration
 
-In `server/.env`, configure `SMS_GATEWAY_URL`, `SMS_GATEWAY_TOKEN`, and `SMS_SENDER`. Keep all three blank to leave outbound dispatch disabled. `BILLING_SCHEDULER_ENABLED=false` disables both dispatch and automatic fee assessment. With dispatch disabled and the scheduler enabled, fee assessment continues and notifications remain queued. When dispatch is configured, the worker skips reminders whose delivery window has expired.
+SMS dispatch is disabled by default. Live delivery through MSG91 requires a backend Authkey, a mapped sender, and DLT-approved message templates. The MSG91 setup below describes how to enable it in an isolated instance.
+
+For the generic gateway, set `SMS_PROVIDER=gateway` in `server/.env` and supply `SMS_GATEWAY_URL`, `SMS_GATEWAY_TOKEN`, and `SMS_SENDER`. `BILLING_SCHEDULER_ENABLED=false` disables both dispatch and automatic fee assessment. With dispatch disabled and the scheduler enabled, fee assessment continues and notifications remain queued. When dispatch is configured, the worker skips reminders whose delivery window has expired.
 
 The app calls an HTTPS SMS gateway or adapter using a bearer credential, the `Idempotency-Key` header, and JSON `{ to, sender, message }`. The gateway must deduplicate requests by key, including ambiguous network retries, and retain that guarantee through the retry window. Return JSON with a stable `reference` and a `status` of `accepted`, `sent`, `delivered`, `failed`, or `undelivered`. A `sentAt` timestamp is optional. An accepted request displays as accepted without a sent timestamp. The adapter records the gateway's synchronous response and does not fetch later delivery updates. Tests use mocked SMS or disable dispatch entirely.
 
@@ -263,14 +300,9 @@ All routes below require a business JWT.
 
 Existing invoices with no fee snapshot keep fees disabled. Invoices without a due date have no automatic reminder schedule. Existing invoice and payment amounts are preserved.
 
-### Extension verification
-
-- Backend integration suite: 15 passed, 0 failed, including mocked SMS retries and failures, tenant isolation, policy amendments, paid and partially paid invoices, grace periods, frequency, and caps.
-- Edge browser suite: 8 workflows passed, 0 failed. Node reports 9 passing tests including the enclosing suite.
-- Frontend production build passed. Local billing scheduling is enabled, and live SMS remains unconfigured.
-
 ## Known limitations
 
 - The Windows replica set has one member and is intended for local development. Authentication rate limiting runs in the API process.
 - The MVP uses INR and accepts the GST rate for each invoice item. It stores aggregate GST and supports no automated tax classification, CGST/SGST/IGST breakdown, or filing workflow.
 - Payments are recorded manually. The app provides no payment gateway integration or fund transfer.
+- MSG91 integration covers Indian domestic SMS. Delivery reports are checked in MSG91. The app records synchronous acceptance and provider references.
